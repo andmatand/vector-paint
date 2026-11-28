@@ -23,6 +23,7 @@ MODES = {
   NORMAL = 1,
   SAVE = 2,
   EDIT_FILL_PATTERN = 3,
+  OPTIMIZE = 4,
 }
 TOOLS = {
   BG_IMAGE = 1,
@@ -201,6 +202,8 @@ function love.load(arg)
   status = {
     byteCount = 0
   }
+
+  coroutines = {}
 
   find_best_canvas_scale()
 
@@ -1009,10 +1012,6 @@ function love.keypressed(key, scancode)
     toggle_fullscreen()
   end
 
-  if key == 'o' and shiftIsDown then
-    optimize_painting()
-  end
-
   if mode == MODES.SAVE then
     if key == 'return' then
       currentFilename = rtrim(currentFilename)
@@ -1028,6 +1027,8 @@ function love.keypressed(key, scancode)
       end
     end
 
+    return
+  elseif mode == MODES.OPTIMIZE then
     return
   end
 
@@ -1352,6 +1353,21 @@ function love.keypressed(key, scancode)
       end
 
       set_dirty_flag()
+    end
+  end
+
+  if mode == MODES.NORMAL then
+    if key == 'o' and shiftIsDown then
+      save_undo_state()
+      table.insert(coroutines, coroutine.create(function()
+        local msg = optimize_painting()
+        love.window.showMessageBox('optimization complete', msg)
+
+        mode = MODES.NORMAL
+        set_dirty_flag()
+      end))
+
+      mode = MODES.OPTIMIZE
     end
   end
 end
@@ -2135,22 +2151,25 @@ function canvases_equal(canvas1, canvas2)
 end
 
 function optimize_painting()
-  local byteCount1 = string.len(get_painting_data()) / 2
+  local numBytes1 = string.len(get_painting_data()) / 2
+  local numShapes1 = #polygons
   print('trying to optimize painting')
 
   local tmpCanvas = love.graphics.newCanvas(CANVAS_W, CANVAS_H)
   while find_redundant_points(tmpCanvas) do
-    print('running find_redundant_points again')
+    coroutine.yield()
   end
   tmpCanvas:release()
 
-  local byteCount2 = string.len(get_painting_data()) / 2
+  local numBytes2 = string.len(get_painting_data()) / 2
+  local numShapes2 = #polygons
 
-  print('done optimizing: ' ..
-    'bytesBefore=' ..  byteCount1 ..
-    ', bytesAfter=' .. byteCount2)
+  local msg = ""
+  msg = msg .. "before: " .. numShapes1 .. " shapes (" ..  numBytes1 .. " bytes)"
+  msg = msg .. "\n"
+  msg = msg .. " after: " .. numShapes2 .. " shapes (" ..  numBytes2 .. " bytes)"
 
-  set_dirty_flag()
+  return msg
 end
 
 function find_redundant_points(tmpCanvas)
@@ -2172,12 +2191,14 @@ function find_redundant_points(tmpCanvas)
         end
 
         render_painting(testPolygons, tmpCanvas)
+        coroutine.yield()
 
         if canvases_equal(tmpCanvas, canvas) then
-          print('  found redundant point: shape=' .. i .. ', point=' .. j)
           if #testShape.points > 0 then
+            print('  removing redundant point: shape=' .. i .. ', point=' .. j)
             table.remove(shape.points, j)
           else
+            print('  removing redundant shape: shape=' .. i)
             table.remove(polygons, i)
             return true
           end
@@ -2307,14 +2328,17 @@ function draw_status()
   if mode == MODES.EDIT_FILL_PATTERN then
     y = y + lineh
     love.graphics.print('current mode: ' .. 'edit fill-pattern', x, y)
+  elseif mode == MODES.OPTIMIZE then
+    y = y + lineh
+    love.graphics.print('current mode: optimizing painting...', x, y)
   end
 
   y = y + lineh
-  if mode == MODES.EDIT_FILL_PATTERN then
+  if mode == MODES.EDIT_FILL_PATTERN or mode == MODES.OPTIMIZE then
     love.graphics.setColor(.5, .5, .5)
   end
   love.graphics.print('current tool: ' .. TOOL_NAMES[cursor.tool], x, y)
-  if mode == MODES.EDIT_FILL_PATTERN then
+  if mode == MODES.EDIT_FILL_PATTERN or mode == MODES.OPTIMIZE then
     love.graphics.setColor(1, 1, 1)
   end
 
@@ -2921,6 +2945,8 @@ function draw_background_image()
 end
 
 function love.update()
+  update_coroutines()
+
   if not bg.image then
     canvasOpacity = 1
   end
@@ -2978,4 +3004,18 @@ function love.draw()
 
   -- draw the cursor
   draw_cursor()
+end
+
+function update_coroutines()
+  local deadCoroutines = {}
+
+  for _, c in pairs(coroutines) do
+    if coroutine.status(c) == 'dead' then
+      table.insert(deadCoroutines, c)
+    else
+      coroutine.resume(c)
+    end
+  end
+
+  remove_values_from_table(deadCoroutines, coroutines)
 end
