@@ -1009,6 +1009,10 @@ function love.keypressed(key, scancode)
     toggle_fullscreen()
   end
 
+  if key == 'o' and shiftIsDown then
+    optimize_painting()
+  end
+
   if mode == MODES.SAVE then
     if key == 'return' then
       currentFilename = rtrim(currentFilename)
@@ -2104,6 +2108,88 @@ function pset(x, y, color, bgColor, fillPattern)
     bgColorPoints,
     palette[color],
     palette[bgColor])
+end
+
+function render_painting(polygons, canvas)
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(0, 0, 0, 1)
+
+  for i = 1, #polygons do
+    local shape = polygons[i]
+    draw_shape(shape)
+  end
+
+  love.graphics.setCanvas()
+end
+
+function canvases_equal(canvas1, canvas2)
+  local imagedata1 = canvas1:newImageData()
+  local imagedata2 = canvas2:newImageData()
+
+  local same = (imagedata1:getString() == imagedata2:getString())
+
+  imagedata1:release()
+  imagedata2:release()
+
+  return same
+end
+
+function optimize_painting()
+  local byteCount1 = string.len(get_painting_data()) / 2
+  print('trying to optimize painting')
+
+  local tmpCanvas = love.graphics.newCanvas(CANVAS_W, CANVAS_H)
+  while find_redundant_points(tmpCanvas) do
+    print('running find_redundant_points again')
+  end
+  tmpCanvas:release()
+
+  local byteCount2 = string.len(get_painting_data()) / 2
+
+  print('done optimizing: ' ..
+    'bytesBefore=' ..  byteCount1 ..
+    ', bytesAfter=' .. byteCount2)
+
+  set_dirty_flag()
+end
+
+function find_redundant_points(tmpCanvas)
+  for i = 1, #polygons do
+    local shape = polygons[i]
+
+    local shapeChanged
+    repeat
+      shapeChanged = false
+
+      for j = 1, #shape.points do
+        local testPolygons = copy_table(polygons)
+        table.remove(testPolygons, i)
+
+        local testShape = copy_table(shape)
+        table.remove(testShape.points, j)
+        if #testShape.points > 0 then
+          table.insert(testPolygons, i, testShape)
+        end
+
+        render_painting(testPolygons, tmpCanvas)
+
+        if canvases_equal(tmpCanvas, canvas) then
+          print('  found redundant point: shape=' .. i .. ', point=' .. j)
+          if #testShape.points > 0 then
+            table.remove(shape.points, j)
+          else
+            table.remove(polygons, i)
+            return true
+          end
+
+          shapeChanged = true
+          break
+        end
+      end
+    until not shapeChanged
+  end
+
+  return false
 end
 
 function render_polygons()
